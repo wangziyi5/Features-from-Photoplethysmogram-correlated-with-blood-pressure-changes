@@ -840,7 +840,7 @@ def main():
     out_41_png = Path(f"{args.output_prefix}_correlation_heatmap.png")
     plot_filtered_41_features_heatmap(corr_41, pval_41, out_41_png)
 
-    # 8. [NEW] Target-Specific Mutual Information Coverage Plots
+    # 8. Target-Specific Mutual Information Coverage Plots
     print("\n" + "=" * 72)
     print(
         "TARGET-SPECIFIC MUTUAL INFORMATION COVERAGE ANALYSIS (Threshold >"

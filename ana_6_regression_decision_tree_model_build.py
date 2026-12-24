@@ -68,8 +68,9 @@ def normalise_feature_name(value):
 
 
 def relaxed_clean_name(value):
-    """Normalize feature name by stripping non-alphanumeric characters for robust matching."""
-    return re.sub(r"[^a-zA-Z0-9]", "", str(value)).casefold()
+    """Normalize feature name by stripping non-alphanumeric characters."""
+    val_str = str(value).strip().casefold()
+    return re.sub(r"[^a-z0-9]", "", val_str)
 
 
 def load_feature_definitions(excel_path):
@@ -223,12 +224,51 @@ def encode_gender(val):
 
 
 def map_feature_to_col_idx(feat_name, feat_mapping, relaxed_mapping, serial_offset, df_columns):
-    """Map feature name to 0-based column index in all_trimmed.csv."""
+    """Map feature name to 0-based column index in all_trimmed.csv with extremely robust bi-directional aliasing."""
     feature_key = normalise_feature_name(feat_name)
     relaxed_key = relaxed_clean_name(feat_name)
 
     if feature_key.upper() in DEMO_COL_MAP_0BASED:
         return DEMO_COL_MAP_0BASED[feature_key.upper()], True
+
+    alias_dict = {
+        'ai_od_ams': 'amodams', 'am_od/ams': 'amodams', 'r_od_ams': 'amodams',
+        'r_oc_ams': 'amocams',  'am_oc/ams': 'amocams', 'ai_oc_ams': 'amocams',
+        'ai_ds_ams': 'amdsams', 'am_ds/ams': 'amdsams', 'r_ds_ams': 'amdsams',
+        'r_oy_ams': 'amoyams',  'am_oy/ams': 'amoyams', 'ai_oy_ams': 'amoyams',
+        'r_oo2_ams': 'amoo2ams','am_oo2/ams': 'amoo2ams','ai_oo2_ams': 'amoo2ams',
+        'r_oa_ams': 'amoaams',  'am_oa/ams': 'amoaams', 'ai_oa_ams': 'amoaams',
+        'r_ob_ams': 'amobams',  'am_ob/ams': 'amobams', 'ai_ob_ams': 'amobams',
+        
+        'r_os_oo_ppg': 'powerosppgpowerooppg',
+        'r_sd_oo_vpg': 'powersdvpgpoweroovpg', 
+        'r_sd_vpg_oo': 'powersdvpgpoweroovpg', 
+        'r_os_oo_apg': 'powerosapgpowerooapg',
+        'r_ws_oo_vpg': 'powerwsvpgpoweroovpg',
+        'r_sd_oo_apg': 'powersdapgpowerooapg', 'r_sd_apg_oo': 'powersdapgpowerooapg', 
+        'r_sd_ppg_oo': 'powersdppgpowerooppg', 'r_sd_oo_ppg': 'powersdppgpowerooppg',
+
+        'r_b_a': 'ba', 
+        'r_c_a': 'ca', 
+        'r_d_a': 'da',
+        'r_y_w': 'yw',
+        'r_cc_w': 'ccw',
+        'r_dd_w': 'ddw',
+        'r_tm_on_tss': 'tmontss',
+        'r_tm_wz_tss': 'tmwztss',
+        'r_tm_ob_tss': 'tmobtss',
+        'r_tm_os_tss': 'tmostss',
+        
+        'r_bde_a': 'bdea', '(b-d-e)/a': 'bdea',
+        'r_cdb_a': 'cdba', '(c+d-b)/a': 'cdba',
+        
+        'r_s_oc': 'soc',
+        'r_tm_so2': 'tmso2'
+    }
+    
+    stripped_original_key = str(feat_name).strip().casefold()
+    if stripped_original_key in alias_dict:
+        relaxed_key = alias_dict[stripped_original_key]
 
     if feature_key in feat_mapping:
         serial_id = feat_mapping[feature_key]
@@ -237,6 +277,11 @@ def map_feature_to_col_idx(feat_name, feat_mapping, relaxed_mapping, serial_offs
     if relaxed_key in relaxed_mapping:
         serial_id = relaxed_mapping[relaxed_key]
         return serial_id + serial_offset, False
+
+    for k_relaxed, sid in relaxed_mapping.items():
+        if k_relaxed in relaxed_key or relaxed_key in k_relaxed:
+            if len(relaxed_key) >= 3 and len(k_relaxed) >= 3:
+                return sid + serial_offset, False
 
     column_lookup = {normalise_feature_name(col): idx for idx, col in enumerate(df_columns)}
     if feature_key in column_lookup:
@@ -247,7 +292,7 @@ def map_feature_to_col_idx(feat_name, feat_mapping, relaxed_mapping, serial_offs
     if relaxed_key in relaxed_col_lookup:
         col_idx = relaxed_col_lookup[relaxed_key]
         return col_idx, 5 <= col_idx <= 9
-
+        
     return None, False
 
 
@@ -337,27 +382,40 @@ def extract_subject_records(csv_path, selected_features_dict, feat_mapping, rela
 
         cur_signal = cur_row.iloc[signal_indices].values.astype(float)
         delta_signal = cur_signal - base_signal
+        
         full_feat = np.concatenate([delta_signal, static_demo])
+        
+        full_feat_no_demo = delta_signal
 
         feat_vectors = {}
+        feat_vectors_no_demo = {}
+        
         for target_key, col_info_list in target_feat_indices.items():
             feature_vector = []
+            feature_vector_no_demo = []
             for col_idx, is_demo in col_info_list:
+                val_feature = 0.0
                 if is_demo:
-                    feature_vector.append(float(df_clean.iloc[0, col_idx]))
+                    val_feature = float(df_clean.iloc[0, col_idx])
+                    feature_vector.append(val_feature)
                 else:
-                    feature_vector.append(
-                        float(df_clean.iloc[idx, col_idx])
-                        - float(df_clean.iloc[0, col_idx])
-                    )
+                    val_feature = float(df_clean.iloc[idx, col_idx]) - float(df_clean.iloc[0, col_idx])
+                    feature_vector.append(val_feature)
+                    feature_vector_no_demo.append(val_feature)
+                    
             feat_vectors[target_key] = np.array(feature_vector, dtype=float)
+            feat_vectors_no_demo[target_key] = np.array(feature_vector_no_demo, dtype=float)
 
         records.append({
             "record_idx": idx,
             "full_features": full_feat,
+            "full_features_no_demo": full_feat_no_demo,
             "sbp_selected": feat_vectors["SBP"],
+            "sbp_selected_no_demo": feat_vectors_no_demo["SBP"],
             "dbp_selected": feat_vectors["DBP"],
+            "dbp_selected_no_demo": feat_vectors_no_demo["DBP"],
             "map_selected": feat_vectors["MAP"],
+            "map_selected_no_demo": feat_vectors_no_demo["MAP"],
             "base_sbp": base_sbp,
             "base_dbp": base_dbp,
             "base_map": base_map,
@@ -413,55 +471,181 @@ def corrected_resampled_ttest(fold_diffs, n_train, n_test):
     return float(t_stat), p_val
 
 
-def evaluate_mae_significance_and_ci(df_samples, df_folds, n_train, n_test, n_boot=1000, seed=42):
+def _subject_level_paired_mae_test_and_bootstrap(sub_old, sub_new, rng, n_boot=2000):
+    """Aggregate absolute errors per Subject_ID (4 records -> 1 subject MAE), then run
+    subject-level paired significance test and subject-cluster bootstrap 95% CI."""
+    ae_col = "Abs_Error" if "Abs_Error" in sub_old.columns and "Abs_Error" in sub_new.columns else None
+    if ae_col is not None:
+        s_old = sub_old.groupby("Subject_ID", sort=True)[ae_col].mean()
+        s_new = sub_new.groupby("Subject_ID", sort=True)[ae_col].mean()
+    else:
+        tmp_old = sub_old.assign(_ae=np.abs(sub_old["True_BP"].astype(float) - sub_old["Pred_BP"].astype(float)))
+        tmp_new = sub_new.assign(_ae=np.abs(sub_new["True_BP"].astype(float) - sub_new["Pred_BP"].astype(float)))
+        s_old = tmp_old.groupby("Subject_ID", sort=True)["_ae"].mean()
+        s_new = tmp_new.groupby("Subject_ID", sort=True)["_ae"].mean()
+
+    common_subjects = s_old.index.intersection(s_new.index)
+    ae_old_subj = s_old.loc[common_subjects].values.astype(float)
+    ae_new_subj = s_new.loc[common_subjects].values.astype(float)
+    delta_subj = ae_old_subj - ae_new_subj
+    n_subjects = len(delta_subj)
+
+    delta_mae_mean = float(np.mean(delta_subj))
+
+    if n_subjects == 0 or np.allclose(delta_subj, 0.0, atol=1e-12):
+        return {
+            "n_subjects": n_subjects,
+            "sw_p": np.nan,
+            "sample_test_name": "N/A (Identical)",
+            "sample_p": np.nan,
+            "sample_sig": "ns",
+            "delta_mae_mean": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+        }
+
+    sw_p = float(shapiro(delta_subj)[1]) if n_subjects >= 3 else np.nan
+
+    # Always use subject-level Wilcoxon Signed-Rank Test for consistent methodology
+    _, sample_p = wilcoxon(ae_old_subj, ae_new_subj)
+    sample_test_name = "Wilcoxon Signed-Rank Test (Subject-level)"
+    sample_p = float(sample_p)
+
+    # Subject-cluster bootstrap (resampling subjects with replacement)
+    boot_indices = rng.integers(0, n_subjects, size=(n_boot, n_subjects))
+    boot_means = np.mean(delta_subj[boot_indices], axis=1)
+    ci_low, ci_high = np.percentile(boot_means, [2.5, 97.5])
+
+    return {
+        "n_subjects": n_subjects,
+        "sw_p": sw_p,
+        "sample_test_name": sample_test_name,
+        "sample_p": sample_p,
+        "sample_sig": get_sig_label(sample_p),
+        "delta_mae_mean": delta_mae_mean,
+        "ci_low": float(ci_low),
+        "ci_high": float(ci_high),
+    }
+
+
+def evaluate_mae_significance_and_ci(df_samples, df_folds, n_train, n_test, n_boot=2000, seed=42):
     rng = np.random.default_rng(seed)
+    
+    # Extended stats dict to hold regular comparisons and w/o_demo comparisons
     stats_dict = {}
 
-    for target in ["SBP", "DBP", "MAP"]:
+    comparison_pairs = [
+        ("regular", "All_161_Features", "Stage2_Selected"),
+        ("no_demo", "All_Features_w/o_demo", "Stage2_Selected_w/o_demo")
+    ]
+
+    for comp_key, baseline_set, selected_set in comparison_pairs:
+        stats_dict[comp_key] = {}
+        for target in ["SBP", "DBP", "MAP"]:
+            sub_old = (
+                df_samples[
+                    (df_samples["Target_BP"] == target)
+                    & (df_samples["Input_Feature_Set"] == baseline_set)
+                ]
+                .sort_values(by=["Fold", "Subject_ID", "Record_Idx"])
+                .reset_index(drop=True)
+            )
+            sub_new = (
+                df_samples[
+                    (df_samples["Target_BP"] == target)
+                    & (df_samples["Input_Feature_Set"] == selected_set)
+                ]
+                .sort_values(by=["Fold", "Subject_ID", "Record_Idx"])
+                .reset_index(drop=True)
+            )
+            
+            if sub_old.empty or sub_new.empty:
+                continue
+
+            subj_res = _subject_level_paired_mae_test_and_bootstrap(
+                sub_old, sub_new, rng=rng, n_boot=n_boot
+            )
+
+            fold_old = (
+                df_folds[
+                    (df_folds["Target_BP"] == target)
+                    & (df_folds["Input_Feature_Set"] == baseline_set)
+                ]
+                .sort_values(by="Fold")["MAE"]
+                .values.astype(float)
+            )
+            fold_new = (
+                df_folds[
+                    (df_folds["Target_BP"] == target)
+                    & (df_folds["Input_Feature_Set"] == selected_set)
+                ]
+                .sort_values(by="Fold")["MAE"]
+                .values.astype(float)
+            )
+            fold_diffs = fold_old - fold_new
+            _, corr_t_p = corrected_resampled_ttest(fold_diffs, n_train=n_train, n_test=n_test)
+
+            sw_p = subj_res["sw_p"]
+            sample_p = subj_res["sample_p"]
+            delta_mae_mean = subj_res["delta_mae_mean"]
+            ci_low = subj_res["ci_low"]
+            ci_high = subj_res["ci_high"]
+
+            stats_dict[comp_key][target] = {
+                "Shapiro_p": round(sw_p, 6) if not pd.isna(sw_p) else np.nan,
+                "Sample_Test": subj_res["sample_test_name"],
+                "Sample_p_value": round(sample_p, 6) if not pd.isna(sample_p) else np.nan,
+                "Sample_Sig": subj_res["sample_sig"],
+                "Corrected_t_p_value": round(corr_t_p, 6),
+                "Corrected_t_Sig": get_sig_label(corr_t_p),
+                "p_value": round(sample_p, 6) if not pd.isna(sample_p) else np.nan,
+                "Delta_MAE_95CI": f"{delta_mae_mean:.4f} [{ci_low:.4f}, {ci_high:.4f}]",
+                "ci_low": ci_low,
+                "ci_high": ci_high,
+                "delta_mae_mean": delta_mae_mean,
+            }
+
+    return stats_dict
+
+
+def evaluate_demo_removal_diffs(df_samples, df_folds, n_train, n_test, comparison_pairs, n_boot=2000, seed=42):
+    rng = np.random.default_rng(seed)
+    diff_results = []
+    
+    for bp_target, set_old, set_new in comparison_pairs:
         sub_old = (
             df_samples[
-                (df_samples["Target_BP"] == target)
-                & (df_samples["Input_Feature_Set"] == "All_161_Features")
+                (df_samples["Target_BP"] == bp_target)
+                & (df_samples["Input_Feature_Set"] == set_old)
             ]
             .sort_values(by=["Fold", "Subject_ID", "Record_Idx"])
             .reset_index(drop=True)
         )
         sub_new = (
             df_samples[
-                (df_samples["Target_BP"] == target)
-                & (df_samples["Input_Feature_Set"] == "Stage2_Selected")
+                (df_samples["Target_BP"] == bp_target)
+                & (df_samples["Input_Feature_Set"] == set_new)
             ]
             .sort_values(by=["Fold", "Subject_ID", "Record_Idx"])
             .reset_index(drop=True)
         )
 
-        ae_old = np.abs(sub_old["True_BP"].values.astype(float) - sub_old["Pred_BP"].values.astype(float))
-        ae_new = np.abs(sub_new["True_BP"].values.astype(float) - sub_new["Pred_BP"].values.astype(float))
-        delta_ae = ae_old - ae_new
-
-        _, sw_p = shapiro(delta_ae)
-        is_normal = bool(sw_p > 0.05)
-
-        if is_normal:
-            _, sample_p = ttest_rel(ae_old, ae_new)
-            sample_test_name = "Paired t-test"
-        else:
-            _, sample_p = wilcoxon(ae_old, ae_new)
-            sample_test_name = "Wilcoxon Signed-Rank Test"
-        sample_p = float(sample_p)
+        subj_res = _subject_level_paired_mae_test_and_bootstrap(
+            sub_old, sub_new, rng=rng, n_boot=n_boot
+        )
 
         fold_old = (
             df_folds[
-                (df_folds["Target_BP"] == target)
-                & (df_folds["Input_Feature_Set"] == "All_161_Features")
+                (df_folds["Target_BP"] == bp_target)
+                & (df_folds["Input_Feature_Set"] == set_old)
             ]
             .sort_values(by="Fold")["MAE"]
             .values.astype(float)
         )
         fold_new = (
             df_folds[
-                (df_folds["Target_BP"] == target)
-                & (df_folds["Input_Feature_Set"] == "Stage2_Selected")
+                (df_folds["Target_BP"] == bp_target)
+                & (df_folds["Input_Feature_Set"] == set_new)
             ]
             .sort_values(by="Fold")["MAE"]
             .values.astype(float)
@@ -469,31 +653,28 @@ def evaluate_mae_significance_and_ci(df_samples, df_folds, n_train, n_test, n_bo
         fold_diffs = fold_old - fold_new
         _, corr_t_p = corrected_resampled_ttest(fold_diffs, n_train=n_train, n_test=n_test)
 
-        n_samples = len(delta_ae)
-        boot_means = np.empty(n_boot, dtype=float)
-        for b in range(n_boot):
-            idx = rng.integers(0, n_samples, size=n_samples)
-            boot_means[b] = np.mean(delta_ae[idx])
+        sw_p = subj_res["sw_p"]
+        sample_p = subj_res["sample_p"]
+        delta_mae_mean = subj_res["delta_mae_mean"]
+        ci_low = subj_res["ci_low"]
+        ci_high = subj_res["ci_high"]
 
-        ci_low, ci_high = np.percentile(boot_means, [2.5, 97.5])
-        delta_mae_mean = float(np.mean(delta_ae))
-
-        stats_dict[target] = {
-            "Shapiro_p": round(float(sw_p), 6),
-            "Sample_Test": sample_test_name,
-            "Sample_p_value": round(sample_p, 6),
-            "Sample_Sig": get_sig_label(sample_p),
+        diff_results.append({
+            "Target_BP": bp_target,
+            "Comparison": f"{set_old} vs {set_new}",
+            "Shapiro_p": round(sw_p, 6) if not pd.isna(sw_p) else np.nan,
+            "Sample_Test": subj_res["sample_test_name"],
+            "Sample_p_value": round(sample_p, 6) if not pd.isna(sample_p) else np.nan,
+            "Sample_Sig": subj_res["sample_sig"],
             "Corrected_t_p_value": round(corr_t_p, 6),
             "Corrected_t_Sig": get_sig_label(corr_t_p),
-            "p_value": round(sample_p, 6),
-            "Delta_MAE_95CI": f"{delta_mae_mean:.4f} [{ci_low:.4f}, {ci_high:.4f}]",
-            "ci_low": float(ci_low),
-            "ci_high": float(ci_high),
-            "delta_mae_mean": delta_mae_mean,
-        }
-
-    return stats_dict
-
+            "Delta_MAE_Mean": round(delta_mae_mean, 4),
+            "CI_Low": round(ci_low, 4),
+            "CI_High": round(ci_high, 4),
+            "Delta_MAE_95CI": f"{delta_mae_mean:.4f} [{ci_low:.4f}, {ci_high:.4f}]"
+        })
+        
+    return pd.DataFrame(diff_results)
 
 def evaluate_naive_baselines(subjects, subject_data, kf):
     """Evaluate 'Predicting zero change' and 'Predicting per-posture mean' baselines."""
@@ -892,13 +1073,22 @@ def main():
     print(f"Successfully loaded {len(subjects)} subjects (each with 4 delta records).")
 
     kf = KFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
+    
     eval_configurations = [
         ("All_161_Features", "SBP", "full_features", "delta_sbp", "base_sbp", "cur_sbp"),
+        ("All_Features_w/o_demo", "SBP", "full_features_no_demo", "delta_sbp", "base_sbp", "cur_sbp"),
         ("Stage2_Selected", "SBP", "sbp_selected", "delta_sbp", "base_sbp", "cur_sbp"),
+        ("Stage2_Selected_w/o_demo", "SBP", "sbp_selected_no_demo", "delta_sbp", "base_sbp", "cur_sbp"),
+        
         ("All_161_Features", "DBP", "full_features", "delta_dbp", "base_dbp", "cur_dbp"),
+        ("All_Features_w/o_demo", "DBP", "full_features_no_demo", "delta_dbp", "base_dbp", "cur_dbp"),
         ("Stage2_Selected", "DBP", "dbp_selected", "delta_dbp", "base_dbp", "cur_dbp"),
+        ("Stage2_Selected_w/o_demo", "DBP", "dbp_selected_no_demo", "delta_dbp", "base_dbp", "cur_dbp"),
+        
         ("All_161_Features", "MAP", "full_features", "delta_map", "base_map", "cur_map"),
+        ("All_Features_w/o_demo", "MAP", "full_features_no_demo", "delta_map", "base_map", "cur_map"),
         ("Stage2_Selected", "MAP", "map_selected", "delta_map", "base_map", "cur_map"),
+        ("Stage2_Selected_w/o_demo", "MAP", "map_selected_no_demo", "delta_map", "base_map", "cur_map"),
     ]
 
     fold_results = []
@@ -966,34 +1156,57 @@ def main():
         df_folds=df_folds,
         n_train=n_train_samples,
         n_test=n_test_samples,
-        n_boot=1000,
+        n_boot=2000,
         seed=RANDOM_STATE,
     )
 
     summary_list = []
-    for (feat_label, target_bp), group in df_folds.groupby(["Input_Feature_Set", "Target_BP"], sort=False):
-        t_stat_info = mae_stats[target_bp]
-        summary_list.append({
-            "Input_Feature_Set": feat_label, "Target_BP": target_bp,
-            "Feature_Count": int(group["Feature_Count"].iloc[0]),
-            "MAE_Mean": round(group["MAE"].mean(), 4), "MAE_Std": round(group["MAE"].std(), 4),
-            "RMSE_Mean": round(group["RMSE"].mean(), 4), "RMSE_Std": round(group["RMSE"].std(), 4),
-            "Delta_r_Mean": round(group["Delta_r"].mean(), 4), "Delta_r_Std": round(group["Delta_r"].std(), 4),
-            "Delta_R2_Mean": round(group["Delta_R2"].mean(), 4), "Delta_R2_Std": round(group["Delta_R2"].std(), 4),
-            "Abs_r_Mean": round(group["Abs_r"].mean(), 4), "Abs_r_Std": round(group["Abs_r"].std(), 4),
-            "Abs_R2_Mean": round(group["Abs_R2"].mean(), 4), "Abs_R2_Std": round(group["Abs_R2"].std(), 4),
-            "BP_std": round(group["BP_std"].mean(), 4), "BP_sd": round(group["BP_sd"].mean(), 4),
-            "Shapiro_p": t_stat_info["Shapiro_p"],
-            "Stat_Test": t_stat_info["Sample_Test"],
-            "p_value": t_stat_info["p_value"],
-            "Sig_Level": t_stat_info["Sample_Sig"],
-            "Corrected_Resampled_t_p": t_stat_info["Corrected_t_p_value"],
-            "Corrected_t_Sig": t_stat_info["Corrected_t_Sig"],
-            "Delta_MAE_95CI": t_stat_info["Delta_MAE_95CI"],
-        })
+    
+    core_sets = ["All_161_Features", "Stage2_Selected", "All_Features_w/o_demo", "Stage2_Selected_w/o_demo"]
+    
+    for feat_label in core_sets:
+        for target_bp in ["SBP", "DBP", "MAP"]:
+            group = df_folds[(df_folds["Input_Feature_Set"] == feat_label) & (df_folds["Target_BP"] == target_bp)]
+            if group.empty:
+                continue
+                
+            out_dict = {
+                "Input_Feature_Set": feat_label, "Target_BP": target_bp,
+                "Feature_Count": int(group["Feature_Count"].iloc[0]),
+                "MAE_Mean": round(group["MAE"].mean(), 4), "MAE_Std": round(group["MAE"].std(), 4),
+                "RMSE_Mean": round(group["RMSE"].mean(), 4), "RMSE_Std": round(group["RMSE"].std(), 4),
+                "Delta_r_Mean": round(group["Delta_r"].mean(), 4), "Delta_r_Std": round(group["Delta_r"].std(), 4),
+                "Delta_R2_Mean": round(group["Delta_R2"].mean(), 4), "Delta_R2_Std": round(group["Delta_R2"].std(), 4),
+                "Abs_r_Mean": round(group["Abs_r"].mean(), 4), "Abs_r_Std": round(group["Abs_r"].std(), 4),
+                "Abs_R2_Mean": round(group["Abs_R2"].mean(), 4), "Abs_R2_Std": round(group["Abs_R2"].std(), 4),
+                "BP_std": round(group["BP_std"].mean(), 4), "BP_sd": round(group["BP_sd"].mean(), 4),
+            }
+            
+            # Map statistical testing results directly using the two pairs evaluated
+            if feat_label in ["Stage2_Selected", "Stage2_Selected_w/o_demo"]:
+                comp_key = "regular" if feat_label == "Stage2_Selected" else "no_demo"
+                if target_bp in mae_stats[comp_key]:
+                    t_stat_info = mae_stats[comp_key][target_bp]
+                    out_dict.update({
+                        "Shapiro_p": t_stat_info["Shapiro_p"],
+                        "Stat_Test": t_stat_info["Sample_Test"],
+                        "p_value": t_stat_info["p_value"],
+                        "Sig_Level": t_stat_info["Sample_Sig"],
+                        "Corrected_Resampled_t_p": t_stat_info["Corrected_t_p_value"],
+                        "Corrected_t_Sig": t_stat_info["Corrected_t_Sig"],
+                        "Delta_MAE_95CI": t_stat_info["Delta_MAE_95CI"],
+                    })
+                else:
+                    for key in ["Shapiro_p", "Stat_Test", "p_value", "Sig_Level", "Corrected_Resampled_t_p", "Corrected_t_Sig", "Delta_MAE_95CI"]:
+                        out_dict[key] = ""
+            else:
+                for key in ["Shapiro_p", "Stat_Test", "p_value", "Sig_Level", "Corrected_Resampled_t_p", "Corrected_t_Sig", "Delta_MAE_95CI"]:
+                    out_dict[key] = ""
+                    
+            summary_list.append(out_dict)
+            
     df_summary = pd.DataFrame(summary_list)
 
-    # Calculate within-subject Pearson r and R2, then average across all subjects
     subject_summary_list = []
     for (feat_label, target_bp), group in df_samples.groupby(
         ["Input_Feature_Set", "Target_BP"], sort=False
@@ -1030,8 +1243,14 @@ def main():
       })
     df_subject_summary = pd.DataFrame(subject_summary_list)
 
-    # Evaluate naive baselines (Predicting zero change & Predicting per-posture mean)
     df_baseline_summary = evaluate_naive_baselines(subjects, subject_data, kf)
+    
+    comparisons = []
+    for target in ["SBP", "DBP", "MAP"]:
+        comparisons.append((target, "All_161_Features", "All_Features_w/o_demo"))
+        comparisons.append((target, "Stage2_Selected", "Stage2_Selected_w/o_demo"))
+        
+    df_demo_diffs = evaluate_demo_removal_diffs(df_samples, df_folds, n_train_samples, n_test_samples, comparisons, n_boot=2000, seed=RANDOM_STATE)
 
     output_fold_path = os.path.join(
         ANALYSIS_DIR, "cv_5fold_prediction_results.csv"
@@ -1046,7 +1265,6 @@ def main():
     df_folds.to_csv(output_fold_path, index=False, encoding="utf-8-sig") 
     df_samples.to_csv(output_sample_path, index=False, encoding="utf-8-sig")
 
-    # Save summary metrics: fold-level first, then subject-level, followed by naive baselines
     with open(output_summary_path, "w", encoding="utf-8-sig") as f:
         df_summary.to_csv(f, index=False)
         f.write(
@@ -1064,6 +1282,13 @@ def main():
             "# Naive Baselines (Predicting Zero Change & Predicting Per-Posture Mean)\n"
         )
         df_baseline_summary.to_csv(f, index=False)
+        f.write(
+            "\n--------------------------------------------------------------------------------\n"
+        )
+        f.write(
+            "# Demographics Removal Impact Analysis (Paired tests and MAE differences)\n"
+        )
+        df_demo_diffs.to_csv(f, index=False)
 
     plot_bp_regression_scatters(df_samples, ANALYSIS_DIR)
     plot_bland_altman_figures(df_samples, ANALYSIS_DIR)
